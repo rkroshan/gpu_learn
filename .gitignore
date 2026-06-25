@@ -1,3 +1,10 @@
 /linux
 /venv
 *.cpio
+*.ko
+*.o
+*.cmd
+*.order
+*.mod
+*.mod.c
+*.symvers
