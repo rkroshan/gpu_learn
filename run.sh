@@ -9,6 +9,7 @@ KERNEL_DIR="$(pwd)/linux"
 BUILD_DIR="${KERNEL_DIR}/build_output"
 INITRAMFS_DIR="$(pwd)"
 INITRAMFS_IMG="${INITRAMFS_DIR}/initramfs.cpio"
+SOURCES_DIR="/home/rkroshan/gpu_learn/sources"
 
 usage() {
     echo "Usage: $0 [host|arm]"
@@ -29,10 +30,15 @@ build_initramfs() {
     echo "Initramfs built successfully at: ${INITRAMFS_IMG}"
 }
 
+build_sources() {
+    make -C ${SOURCES_DIR} INITRAMFS_DIR=${INITRAMFS_DIR} TARGET=${TARGET}
+}
+
 # -----------------------------------------------------------------
 # 2. Launch QEMU Based on Argument
 # -----------------------------------------------------------------
 launch_qemu() {
+    build_sources
     build_initramfs
 
     case "${TARGET}" in
