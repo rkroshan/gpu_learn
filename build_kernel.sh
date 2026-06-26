@@ -3,6 +3,7 @@
 set -e
 
 KERNEL_DIR="$(pwd)/linux"
+CONFIG_DIR="$(pwd)/configs"
 OUTPUT_DIR="${KERNEL_DIR}/build_output"
 NUM_CORES=$(nproc)
 
@@ -29,7 +30,8 @@ case "${TARGET}" in
         echo "=========================================="
         
         # Explicitly enforce host architecture inline to override any environment pollution
-        make ARCH=$(uname -m) defconfig
+        # make ARCH=$(uname -m) defconfig
+        cp -a ${CONFIG_DIR}/x86_config.config ${KERNEL_DIR}/.config
         make ARCH=$(uname -m) -j"${NUM_CORES}"
         
         if [ -f "arch/x86/boot/bzImage" ]; then
@@ -49,7 +51,8 @@ case "${TARGET}" in
         fi
         
         # Variables passed inline to make commands, keeping your environment clean
-        make ARCH=arm64 CROSS_COMPILE=aarch64-linux-gnu- defconfig
+        # make ARCH=arm64 CROSS_COMPILE=aarch64-linux-gnu- defconfig
+        cp -a ${CONFIG_DIR}/arm_config.config ${KERNEL_DIR}/.config
         make ARCH=arm64 CROSS_COMPILE=aarch64-linux-gnu- -j"${NUM_CORES}"
         
         cp arch/arm64/boot/Image "${OUTPUT_DIR}/Image-arm64"
