@@ -5,5 +5,8 @@ mount -t sysfs none /sys
 mount -t devtmpfs devtmpfs /dev
 
 echo "Booted minimal Linux!"
+echo ">>>>>>>>>>>>>>>>>>>>>>>>>>>>>>>>>>>>>>>>>>>>>>>>>>>>>>"
+
+insmod my_stub_drm.ko
 
 exec /bin/busybox sh
