@@ -4,12 +4,88 @@
 #include <drm/drm_drv.h>
 #include <drm/drm_file.h>
 #include <drm/drm_ioctl.h>
+#include <drm/drm_gem_shmem_helper.h>
+#include "my_stub_drm.h"
 
 MODULE_LICENSE("GPL");
-MODULE_DESCRIPTION("Stage 3 Stub DRM Driver");
-MODULE_VERSION("1.0");
+MODULE_DESCRIPTION("Stage 4 GEM DRM Driver with Clean UAPI Header");
+MODULE_VERSION("2.1");
 
 static struct platform_device *stub_pdev;
+
+/* 1. Our custom logging free function wrapper */
+static void my_stub_gem_free_object(struct drm_gem_object *obj)
+{
+    /* Use the kernel helper macro to get a pointer to the parent shmem structure */
+    struct drm_gem_shmem_object *shmem = to_drm_gem_shmem_obj(obj);
+
+    pr_info("====================================================\n");
+    pr_info("my_stub_drm: [KERNEL CALLBACK] Object reference count hit 0!\n");
+    pr_info("my_stub_drm: Freeing Buffer Object of size %zu bytes.\n", obj->size);
+    pr_info("====================================================\n");
+
+    /* Pass the correctly typed specialized shmem pointer */
+    drm_gem_shmem_free(shmem);
+}
+
+/* Custom IOCTL Handler: Executes when userspace requests memory allocation */
+static int my_stub_gem_create_ioctl(struct drm_device *dev, void *data, struct drm_file *file_priv)
+{
+    struct drm_my_stub_create_bo *args = data;
+    struct drm_gem_shmem_object *shmem;
+    int ret;
+
+    pr_info("my_stub_drm: Received request to allocate %llu bytes of video memory!\n", args->size);
+
+    /* Allocate an anonymous shmem-backed GEM object through core helpers */
+    shmem = drm_gem_shmem_create(dev, args->size);
+    if (IS_ERR(shmem)) {
+        return PTR_ERR(shmem);
+    }
+
+    /* Create a static tracking structure to hold our slightly modified table copy */
+    static struct drm_gem_object_funcs overridden_funcs;
+    
+    /* If we haven't set up our copy yet, initialize it once */
+    if (!overridden_funcs.free) {
+        /* Deep-copy the entire standard operational table from the core object */
+        overridden_funcs = *shmem->base.funcs; 
+        
+        /* Surgically replace ONLY the free pointer with our custom logging function */
+        overridden_funcs.free = my_stub_gem_free_object; 
+    }
+
+    /* Point this specific object allocation to our overridden layout */
+    shmem->base.funcs = &overridden_funcs;
+
+    /* Convert the newly created GEM object into a unique integer handle bound to this specific file descriptor */
+    ret = drm_gem_handle_create(file_priv, &shmem->base, &args->handle);
+
+    /* Decrement the object's reference counter. The handle creation step hooks the 
+     * object to the userspace process context, which holds its own reference. 
+     */
+    drm_gem_object_put(&shmem->base);
+
+    if (ret) {
+        pr_err("my_stub_drm: Failed to generate a GEM handle for userspace.\n");
+        return ret;
+    }
+
+    pr_info("my_stub_drm: Allocation success! Assigned Handle ID: %u\n", args->handle);
+    return 0;
+}
+
+/* * Map our custom command ID to our processing function.
+ * DRM_MY_STUB_CREATE_BO is parsed out automatically by DRM_IOCTL_DEF_DRV
+ */
+static const struct drm_ioctl_desc my_stub_ioctls[] = {
+    {
+        .cmd = DRM_IOCTL_MY_STUB_CREATE_BO,
+        .func = my_stub_gem_create_ioctl,
+        .flags = DRM_RENDER_ALLOW,
+        .name = "MY_STUB_CREATE_BO"
+    },
+};
 
 /* 1. File Operations configuration for the DRM Node */
 static const struct file_operations stub_drm_fops = {
@@ -20,12 +96,15 @@ static const struct file_operations stub_drm_fops = {
 #ifdef CONFIG_COMPAT
     .compat_ioctl   = drm_compat_ioctl,
 #endif
+    .fop_flags      = FOP_UNSIGNED_OFFSET,
 };
 
 /* 2. Main DRM Driver Identity Configuration */
 static struct drm_driver stub_driver = {
     .driver_features = DRIVER_GEM, /* Prepare flags for future stages */
     .fops            = &stub_drm_fops,
+    .ioctls             = my_stub_ioctls,
+    .num_ioctls         = ARRAY_SIZE(my_stub_ioctls),
     .name            = "my_stub_gpu",
     .desc            = "Custom Minimal Stub DRM Driver",
     .major           = 1,

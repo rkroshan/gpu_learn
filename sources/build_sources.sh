@@ -1,4 +1,5 @@
 
-gcc -static render.c -o render
+gcc -static render.c -o render.output
+gcc -static -I/home/rkroshan/gpu_learn/modules/my_stub_drm test_stub_gem.c -o test_stub_gem.output
 
-cp -a render $2/render
+cp -a *.output $2/.
