@@ -7,6 +7,10 @@
 #include <drm/drm_gem_shmem_helper.h>
 #include <drm/drm_vma_manager.h>
 #include <linux/iosys-map.h>
+#include <linux/workqueue.h>
+#include <linux/dma-fence.h>
+#include <linux/slab.h>
+#include <linux/delay.h>
 #include "my_stub_drm.h"
 
 MODULE_LICENSE("GPL");
@@ -14,6 +18,137 @@ MODULE_DESCRIPTION("Stage 4 GEM DRM Driver with Clean UAPI Header");
 MODULE_VERSION("2.1");
 
 static struct platform_device *stub_pdev;
+static struct workqueue_struct *stub_wq;
+static atomic_t fence_seq = ATOMIC_INIT(0);
+
+/* The tracking context container for our background execution job */
+struct my_stub_job {
+    struct work_struct work;
+    struct drm_gem_object *obj;
+    struct dma_fence fence;
+    uint32_t num_commands;
+    spinlock_t lock; /* Protects internal fence signaling state */
+};
+
+/* Helper inline to safely cast a standard dma_fence pointer back to our job container */
+static inline struct my_stub_job *to_stub_job(struct dma_fence *f) {
+    return container_of(f, struct my_stub_job, fence);
+}
+
+/* Mandatory dma_fence structural callbacks */
+static const char *my_stub_fence_get_driver_name(struct dma_fence *fence) {
+    return "my_stub_gpu";
+}
+
+static const char *my_stub_fence_get_timeline_name(struct dma_fence *fence) {
+    return "async_exec_timeline";
+}
+
+static void my_stub_fence_release(struct dma_fence *fence) {
+    struct my_stub_job *job = to_stub_job(fence);
+    /* Drop the reference count holding our GEM object open */
+    drm_gem_object_put(job->obj);
+    kfree(job);
+}
+
+static const struct dma_fence_ops my_stub_fence_ops = {
+    .get_driver_name = my_stub_fence_get_driver_name,
+    .get_timeline_name = my_stub_fence_get_timeline_name,
+    .release = my_stub_fence_release,
+};
+
+static void my_stub_job_worker(struct work_struct *work)
+{
+    struct my_stub_job *job = container_of(work, struct my_stub_job, work);
+    struct iosys_map map;
+    uint32_t *cmd_ptr;
+    int ret, i;
+
+    /* 1. Map pages into kernel virtual space from background thread */
+    ret = drm_gem_vmap(job->obj, &map);
+    if (ret) {
+        pr_err("my_stub_drm: [ASYNC WORKER] Failed to vmap buffer\n");
+        goto signal_and_out;
+    }
+    cmd_ptr = map.vaddr;
+
+    pr_info("my_stub_drm: [ASYNC WORKER] Processing %u commands on Fence ID %llu...\n", 
+        job->num_commands, (unsigned long long)job->fence.seqno);
+
+    /* 2. Execute the hardware parsing loop */
+    for (i = 0; i < job->num_commands; i++) {
+        uint32_t opcode = cmd_ptr[i];
+        if (opcode == MY_STUB_OP_FLUSH) {
+            pr_info("my_stub_drm: [ASYNC WORKER] Cmd [%d]: OP_FLUSH encountered.\n", i);
+            break;
+        }
+        /* Add an artifical tiny processing lag to simulate real rendering compute work */
+        usleep_range(500, 1000); 
+    }
+
+    drm_gem_vunmap(job->obj, &map);
+
+signal_and_out:
+    /* 3. Broadcast execution completeness to anyone waiting on this fence */
+    pr_info("my_stub_drm: [ASYNC WORKER] Job done! Signaling Fence ID %llu\n", 
+        (unsigned long long)job->fence.seqno);
+    dma_fence_signal(&job->fence);
+    
+    /* Drop the reference count initialized during fence setup */
+    dma_fence_put(&job->fence);
+}
+
+static int my_stub_gem_execbuf_async_ioctl(struct drm_device *dev, void *data, struct drm_file *file_priv)
+{
+    struct drm_my_stub_execbuf_async *args = data;
+    struct my_stub_job *job;
+    struct drm_gem_object *obj;
+
+    obj = drm_gem_object_lookup(file_priv, args->handle);
+    if (!obj) return -ENOENT;
+
+    /* Allocate our tracking job instance container */
+    job = kzalloc(sizeof(*job), GFP_KERNEL);
+    if (!job) {
+        drm_gem_object_put(obj);
+        return -ENOMEM;
+    }
+
+    job->obj = obj;
+    job->num_commands = args->num_commands;
+    spin_lock_init(&job->lock);
+    INIT_WORK(&job->work, my_stub_job_worker);
+
+    /* Initialize the core kernel dma_fence abstraction structure */
+    dma_fence_init(&job->fence, &my_stub_fence_ops, &job->lock, 
+                   0, atomic_inc_return(&fence_seq));
+
+    /* Export the unique sequence identifier token out to userspace */
+    args->fence_id = job->fence.seqno;
+
+    /* Hold an explicit driver reference count to keep the fence active on the workqueue */
+    dma_fence_get(&job->fence);
+
+    pr_info("my_stub_drm: [EXECBUF_ASYNC] Job queued. Returning Fence ID %u immediately\n", args->fence_id);
+    
+    /* Queue the work to run on our dedicated driver background engine thread */
+    queue_work(stub_wq, &job->work);
+
+    return 0;
+}
+
+static int my_stub_gem_wait_fence_ioctl(struct drm_device *dev, void *data, struct drm_file *file_priv)
+{
+    struct drm_my_stub_wait_fence *args = data;
+
+    pr_info("my_stub_drm: [WAIT_IOCTL] Userspace waiting on Fence ID %u...\n", args->fence_id);
+
+    /* Drain the workqueue completely to guarantee background processing has finished */
+    drain_workqueue(stub_wq); 
+    
+    pr_info("my_stub_drm: [WAIT_IOCTL] Fence ID %u has signaled! Releasing userspace.\n", args->fence_id);
+    return 0;
+}
 
 /* 1. Our custom logging free function wrapper */
 static void my_stub_gem_free_object(struct drm_gem_object *obj)
@@ -202,6 +337,18 @@ static const struct drm_ioctl_desc my_stub_ioctls[] = {
         .flags = DRM_RENDER_ALLOW,
         .name = "MY_STUB_EXECBUF"
     },
+    {
+        .cmd = DRM_IOCTL_MY_STUB_EXECBUF_ASYNC,
+        .func = my_stub_gem_execbuf_async_ioctl,
+        .flags = DRM_RENDER_ALLOW,
+        .name = "MY_STUB_EXECBUF_ASYNC"
+    },
+    {
+        .cmd = DRM_IOCTL_MY_STUB_WAIT_FENCE,
+        .func = my_stub_gem_wait_fence_ioctl,
+        .flags = DRM_RENDER_ALLOW,
+        .name = "MY_STUB_WAIT_FENCE"
+    },
 };
 
 /* 1. File Operations configuration for the DRM Node */
@@ -297,12 +444,17 @@ static int __init my_stub_drm_init(void)
         return PTR_ERR(stub_pdev);
     }
 
+    stub_wq = alloc_workqueue("my_stub_engine_wq", WQ_UNBOUND, 1);
+
     return 0;
 }
 
 /* Module Unload/Exit Entry Point */
 static void __exit my_stub_drm_exit(void)
 {
+    if (stub_wq) {
+        destroy_workqueue(stub_wq);
+    }
     platform_device_unregister(stub_pdev);
     platform_driver_unregister(&stub_platform_driver);
 }

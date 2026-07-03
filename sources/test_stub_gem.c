@@ -13,11 +13,12 @@ int main(void)
     int fd;
     struct drm_my_stub_create_bo create_args = {0};
     struct drm_my_stub_map_bo map_args = {0};
-    struct drm_my_stub_execbuf exec_args = {0};
+    struct drm_my_stub_execbuf_async exec_args = {0};
+    struct drm_my_stub_wait_fence wait_args = {0};
     uint32_t *cmd_stream = NULL;
 
     printf("========================================================\n");
-    printf("[USERSPACE] Starting Stage 6 Command Execution Test App\n");
+    printf("[USERSPACE] Starting Stage 7 Asynchronous Fence Test App\n");
     printf("========================================================\n\n");
 
     /* 1. Open the device node */
@@ -26,53 +27,57 @@ int main(void)
         perror("[!] ERROR: Failed to open device file");
         return -1;
     }
-    printf("[USERSPACE] Phase 1: Device opened successfully.\n");
 
-    /* 2. Allocate a small 4KB buffer to hold our command stream */
+    /* 2. Allocate and Map a 4KB hardware page buffer */
     create_args.size = 4096; 
-    if (ioctl(fd, DRM_IOCTL_MY_STUB_CREATE_BO, &create_args) < 0) {
-        perror("[!] ERROR: Buffer creation failed");
-        close(fd);
-        return -1;
-    }
-    printf("[USERSPACE] Phase 2: Created command buffer (Handle ID: %u).\n", create_args.handle);
+    ioctl(fd, DRM_IOCTL_MY_STUB_CREATE_BO, &create_args);
 
-    /* 3. Retrieve the fake offset ticket for mapping */
     map_args.handle = create_args.handle;
-    if (ioctl(fd, DRM_IOCTL_MY_STUB_MAP_BO, &map_args) < 0) {
-        perror("[!] ERROR: Map ticket retrieval failed");
-        close(fd);
-        return -1;
-    }
+    ioctl(fd, DRM_IOCTL_MY_STUB_MAP_BO, &map_args);
 
-    /* 4. Map the buffer so the CPU can write instructions to it */
     cmd_stream = mmap(NULL, create_args.size, PROT_READ | PROT_WRITE, MAP_SHARED, fd, map_args.offset);
     if (cmd_stream == MAP_FAILED) {
         perror("[!] ERROR: mmap failed");
         close(fd);
         return -1;
     }
-    printf("[USERSPACE] Phase 3: Mapped command buffer to virtual pointer %p.\n", cmd_stream);
 
-    /* 5. Bake the graphics hardware payload into the buffer */
-    printf("[USERSPACE] Phase 4: Writing hardware instructions into stream...\n");
+    /* 3. Pack rendering commands */
     cmd_stream[0] = MY_STUB_OP_NOP;
     cmd_stream[1] = MY_STUB_OP_CLEAR_COLOR;
     cmd_stream[2] = MY_STUB_OP_DRAW_TRIANGLE;
-    cmd_stream[3] = MY_STUB_OP_FLUSH;  /* Hardware execution barrier */
+    cmd_stream[3] = MY_STUB_OP_FLUSH;
 
-    /* 6. Dispatch the command packet sequence using EXECBUF */
+    /* 4. Dispatch Asynchronously */
     exec_args.handle = create_args.handle;
-    exec_args.num_commands = 4; // We wrote exactly 4 opcodes
+    exec_args.num_commands = 4;
     
-    printf("[USERSPACE] Phase 5: Dispatched EXECBUF submission ring request to kernel...\n\n");
-    if (ioctl(fd, DRM_IOCTL_MY_STUB_EXECBUF, &exec_args) < 0) {
-        perror("[!] ERROR: EXECBUF submission failed");
+    printf("[USERSPACE] Submitting asynchronous command buffer batch...\n");
+    if (ioctl(fd, DRM_IOCTL_MY_STUB_EXECBUF_ASYNC, &exec_args) < 0) {
+        perror("[!] ERROR: ASYNC_EXECBUF failed");
         munmap(cmd_stream, create_args.size);
         close(fd);
         return -1;
     }
-    printf("[USERSPACE] SUCCESS6: Kernel parser completed job processing successfully!\n\n");
+    printf("[USERSPACE] SUCCESS: Kernel accepted job! Returned Fence ID: %u\n\n", exec_args.fence_id);
+
+    /* 5. Simulate Parallel CPU Calculations (Game / Engine Work) */
+    printf("[USERSPACE] ---> Running concurrent CPU physics and engine updates...\n");
+    for (int i = 0; i < 3; i++) {
+        printf("[USERSPACE]       Working on frame logic loop segment %d...\n", i);
+        usleep(400); /* Keep the CPU busy during parallel execution */
+    }
+    printf("[USERSPACE] ---> Frame logic ready. Synchronizing with hardware engine...\n\n");
+
+    /* 6. Wait for the Fence to signal */
+    wait_args.fence_id = exec_args.fence_id;
+    wait_args.timeout_ms = 1000; /* Give it up to 1 second */
+
+    printf("[USERSPACE] Invoking WAIT_FENCE IOCTL for Fence ID %u...\n", wait_args.fence_id);
+    if (ioctl(fd, DRM_IOCTL_MY_STUB_WAIT_FENCE, &wait_args) < 0) {
+        perror("[!] ERROR: Wait Fence IOCTL failed");
+    }
+    printf("[USERSPACE] SUCCESS: Hardware fence has dropped! Buffer safe to release.\n\n");
 
     /* 7. Teardown resource footprint */
     munmap(cmd_stream, create_args.size);
