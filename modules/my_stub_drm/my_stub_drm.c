@@ -6,6 +6,7 @@
 #include <drm/drm_ioctl.h>
 #include <drm/drm_gem_shmem_helper.h>
 #include <drm/drm_vma_manager.h>
+#include <linux/iosys-map.h>
 #include "my_stub_drm.h"
 
 MODULE_LICENSE("GPL");
@@ -27,6 +28,71 @@ static void my_stub_gem_free_object(struct drm_gem_object *obj)
 
     /* Pass the correctly typed specialized shmem pointer */
     drm_gem_shmem_free(shmem);
+}
+
+static int my_stub_gem_execbuf_ioctl(struct drm_device *dev, void *data, struct drm_file *file_priv)
+{
+    struct drm_my_stub_execbuf *args = data;
+    struct drm_gem_object *obj;
+    struct iosys_map map;
+    uint32_t *cmd_ptr;
+    int ret, i;
+
+    pr_info("my_stub_drm: [EXECBUF] Received submission request for Handle ID: %u\n", args->handle);
+
+    /* 1. Validate and lookup the command buffer object */
+    obj = drm_gem_object_lookup(file_priv, args->handle);
+    if (!obj) {
+        pr_err("my_stub_drm: [EXECBUF] Command buffer handle %u not found\n", args->handle);
+        return -ENOENT;
+    }
+
+    /* 2. Pin and map the GEM buffer pages into kernel virtual space */
+    ret = drm_gem_vmap(obj, &map);
+    if (ret) {
+        pr_err("my_stub_drm: [EXECBUF] Failed to vmap command buffer\n");
+        drm_gem_object_put(obj);
+        return ret;
+    }
+
+    /* Extract the raw 32-bit tracking pointer from the iosys wrapper */
+    cmd_ptr = map.vaddr;
+
+    pr_info("my_stub_drm: [EXECBUF] Processing %u command tokens...\n", args->num_commands);
+    pr_info("----------------------------------------------------\n");
+
+    /* 3. The Core Hardware Parser Simulation Loop */
+    for (i = 0; i < args->num_commands; i++) {
+        uint32_t opcode = cmd_ptr[i];
+
+        switch (opcode) {
+        case MY_STUB_OP_NOP:
+            pr_info("my_stub_drm: [MOCK HARDWARE] Cmd [%d]: OP_NOP (No Operation)\n", i);
+            break;
+        case MY_STUB_OP_CLEAR_COLOR:
+            pr_info("my_stub_drm: [MOCK HARDWARE] Cmd [%d]: OP_CLEAR_COLOR (Screenclear initialized)\n", i);
+            break;
+        case MY_STUB_OP_DRAW_TRIANGLE:
+            pr_info("my_stub_drm: [MOCK HARDWARE] Cmd [%d]: OP_DRAW_TRIANGLE (Rasterizing primitive mesh)\n", i);
+            break;
+        case MY_STUB_OP_FLUSH:
+            pr_info("my_stub_drm: [MOCK HARDWARE] Cmd [%d]: OP_FLUSH (Execution pipeline flush complete!)\n", i);
+            goto execution_done;
+        default:
+            pr_err("my_stub_drm: [MOCK HARDWARE] Cmd [%d]: UNKNOWN OPCODE (0x%x)! Halting execution.\n", i, opcode);
+            ret = -EINVAL;
+            goto execution_done;
+        }
+    }
+
+execution_done:
+    pr_info("----------------------------------------------------\n");
+
+    /* 4. Unmap the kernel-space pointer and drop our tracking object references */
+    drm_gem_vunmap(obj, &map);
+    drm_gem_object_put(obj);
+
+    return ret;
 }
 
 static int my_stub_gem_map_ioctl(struct drm_device *dev, void *data, struct drm_file *file_priv)
@@ -129,6 +195,12 @@ static const struct drm_ioctl_desc my_stub_ioctls[] = {
         .func = my_stub_gem_map_ioctl,
         .flags = DRM_RENDER_ALLOW,
         .name = "MY_STUB_MAP_BO"
+    },
+    {
+        .cmd = DRM_IOCTL_MY_STUB_EXECBUF,
+        .func = my_stub_gem_execbuf_ioctl,
+        .flags = DRM_RENDER_ALLOW,
+        .name = "MY_STUB_EXECBUF"
     },
 };
 

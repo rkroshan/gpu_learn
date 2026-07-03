@@ -11,6 +11,20 @@
 #define DRM_COMMAND_BASE 0x40
 #endif
 
+/* ==========================================================================
+ * Mock GPU Hardware Instruction Set (Opcodes)
+ * ========================================================================== */
+#define MY_STUB_OP_NOP           0x00  /* No Operation */
+#define MY_STUB_OP_CLEAR_COLOR   0x01  /* Clear screen color buffer */
+#define MY_STUB_OP_DRAW_TRIANGLE 0x02  /* Render a triangle mesh primitive */
+#define MY_STUB_OP_FLUSH         0x03  /* End of command stream / Execute hardware */
+
+/* --- structures: Command Execution Packet --- */
+struct drm_my_stub_execbuf {
+    __u32 handle;       /* Input: Handle ID of the command buffer BO */
+    __u32 num_commands; /* Input: Total number of 32-bit opcodes inside the BO */
+};
+
 /* Define the memory allocation exchange structure */
 struct drm_my_stub_create_bo {
     __u64 size;   /* Input: Size of buffer allocation in bytes */
@@ -26,7 +40,8 @@ struct drm_my_stub_map_bo {
 
 /* Our private driver command offset relative to DRM_COMMAND_BASE */
 #define DRM_MY_STUB_CREATE_BO      0x00
-#define DRM_MY_STUB_MAP_BO         0x01 // New command index
+#define DRM_MY_STUB_MAP_BO         0x01
+#define DRM_MY_STUB_EXECBUF        0x02
 
 /* The unique macro that userspace invokes */
 #define DRM_IOCTL_MY_STUB_CREATE_BO \
@@ -34,5 +49,8 @@ struct drm_my_stub_map_bo {
 
 #define DRM_IOCTL_MY_STUB_MAP_BO \
     _IOWR('d', DRM_COMMAND_BASE + DRM_MY_STUB_MAP_BO, struct drm_my_stub_map_bo)
+
+#define DRM_IOCTL_MY_STUB_EXECBUF \
+    _IOW('d', DRM_COMMAND_BASE + DRM_MY_STUB_EXECBUF, struct drm_my_stub_execbuf)
 
 #endif /* _UAPI_MY_STUB_DRM_H_ */

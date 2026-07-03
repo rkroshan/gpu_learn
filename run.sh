@@ -7,8 +7,8 @@ set -e
 TARGET=$1 # Default to 'host' if no argument is provided
 KERNEL_DIR="$(pwd)/linux"
 BUILD_DIR="${KERNEL_DIR}/build_output"
-INITRAMFS_DIR="$(pwd)"
-INITRAMFS_IMG="${INITRAMFS_DIR}/initramfs.cpio"
+INITRAMFS_DIR="$(pwd)/rootfs"
+INITRAMFS_IMG="${INITRAMFS_DIR}/../initramfs.cpio"
 SOURCES_DIR="/home/rkroshan/gpu_learn/sources"
 
 usage() {
