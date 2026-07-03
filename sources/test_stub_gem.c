@@ -3,69 +3,74 @@
 #include <fcntl.h>
 #include <unistd.h>
 #include <sys/ioctl.h>
-#include <stdint.h>
-#include <errno.h>
+#include <sys/mman.h>
 #include <string.h>
+#include <stdint.h>
 
-/* Include our local shared header containing our custom IOCTL packet and macro definitions */
 #include "my_stub_drm.h"
 
-int main(void)
+int main(void) 
 {
     int fd;
-    int ret;
-    struct drm_my_stub_create_bo create_args;
+    struct drm_my_stub_create_bo create_args = {0};
+    struct drm_my_stub_map_bo map_args = {0};
+    void *map_ptr = NULL;
 
     printf("========================================================\n");
-    printf("[USERSPACE LOG] Starting Stage 4 GEM Allocation Test App\n");
+    printf("[USERSPACE] Starting Stage 5 GEM mmap Verification App\n");
     printf("========================================================\n\n");
 
-    /* 1. Attempt to open our custom DRM graphics device node */
-    printf("[USERSPACE LOG] Phase 1: Attempting to open '/dev/dri/card1'...\n");
+    /* Phase 1: Open the device */
+    printf("[USERSPACE] Phase 1: Opening '/dev/dri/card1'...\n");
     fd = open("/dev/dri/card1", O_RDWR);
     if (fd < 0) {
-        fprintf(stderr, "[!] CRITICAL ERROR: Failed to open device file: %s\n", strerror(errno));
-        fprintf(stderr, "[!] Did you remember to 'insmod my_stub_drm.ko' first?\n");
-        return 1;
+        perror("[!] ERROR: Failed to open device file");
+        return -1;
     }
-    printf("[USERSPACE LOG] SUCCESS: Device node opened. Assigned File Descriptor ID: %d\n\n", fd);
+    printf("[USERSPACE] SUCCESS: Device opened. File Descriptor: %d\n\n", fd);
 
-    /* 2. Configure our request: Let's ask the GPU for a 4MB buffer */
-    printf("[USERSPACE LOG] Phase 2: Preparing memory allocation metadata structure...\n");
-    memset(&create_args, 0, sizeof(create_args));
-    
-    create_args.size = 4 * 1024 * 1024; /* 4 Megabytes represented in raw bytes */
-    create_args.handle = 0;             /* Explicitly initializing output tracking token to 0 */
-
-    printf("  -> Requesting Allocation Size: %llu bytes (4MB)\n", create_args.size);
-    printf("  -> Initial Handle State before calling kernel: %u\n\n", create_args.handle);
-
-    /* 3. Execute the custom IOCTL system call */
-    printf("[USERSPACE LOG] Phase 3: Firing IOCTL command packet down to the kernel...\n");
-    printf("  -> Invoking macro code: DRM_IOCTL_MY_STUB_CREATE_BO\n");
-    
-    ret = ioctl(fd, DRM_IOCTL_MY_STUB_CREATE_BO, &create_args);
-    if (ret < 0) {
-        fprintf(stderr, "[!] CRITICAL ERROR: Kernel rejected the IOCTL allocation: %s\n", strerror(errno));
+    /* Phase 2: Allocate 4MB of Video Memory */
+    create_args.size = 4 * 1024 * 1024; // 4 Megabytes
+    printf("[USERSPACE] Phase 2: Requesting %llu-byte allocation via IOCTL...\n", create_args.size);
+    if (ioctl(fd, DRM_IOCTL_MY_STUB_CREATE_BO, &create_args) < 0) {
+        perror("[!] ERROR: Allocation IOCTL failed");
         close(fd);
-        return 1;
+        return -1;
     }
-    printf("[USERSPACE LOG] SUCCESS: Core kernel completed the allocation routine without errors.\n\n");
+    printf("[USERSPACE] SUCCESS: Memory allocated. Assigned Handle ID: %u\n\n", create_args.handle);
 
-    /* 4. Inspect the updated results modified by our driver */
-    printf("[USERSPACE LOG] Phase 4: Validating output parameters returned from driver...\n");
-    printf("  -> SUCCESS! The driver registered the buffer and returned GEM Handle ID: %u\n", create_args.handle);
-    printf("  -> This integer index is your application's reference token for this 4MB memory block.\n\n");
+    /* Phase 3: Retrieve the Fake Offset Ticket */
+    map_args.handle = create_args.handle;
+    printf("[USERSPACE] Phase 3: Requesting fake mmap offset for Handle %u...\n", map_args.handle);
+    if (ioctl(fd, DRM_IOCTL_MY_STUB_MAP_BO, &map_args) < 0) {
+        perror("[!] ERROR: Map IOCTL failed");
+        close(fd);
+        return -1;
+    }
+    printf("[USERSPACE] SUCCESS: Kernel returned fake offset: 0x%llx\n\n", map_args.offset);
 
-    /* 5. Clean up the application file tracks */
-    printf("[USERSPACE LOG] Phase 5: Closing our device file descriptor...\n");
-    printf("  -> This tells the DRM subsystem our process is finished with its resources.\n");
-    printf("  -> The kernel reference counter for Handle ID %u will now drop to 0, triggering cleanup.\n", create_args.handle);
-    
+    /* Phase 4: Map the buffer using standard system mmap */
+    printf("[USERSPACE] Phase 4: Executing mmap system call with fake offset...\n");
+    map_ptr = mmap(NULL, create_args.size, PROT_READ | PROT_WRITE, MAP_SHARED, fd, map_args.offset);
+    if (map_ptr == MAP_FAILED) {
+        perror("[!] ERROR: mmap() failed");
+        close(fd);
+        return -1;
+    }
+    printf("[USERSPACE] SUCCESS: Memory mapped to CPU virtual pointer: %p\n\n", map_ptr);
+
+    /* Phase 5: Test write access directly to the pointer */
+    printf("[USERSPACE] Phase 5: Writing sample message to the memory pointer...\n");
+    strcpy((char *)map_ptr, "Hello GPU! The Stage 5 memory mapping pipeline works perfectly!");
+    printf("[USERSPACE] Read-back check: \"%s\"\n\n", (char *)map_ptr);
+
+    /* Phase 6: Clean up */
+    printf("[USERSPACE] Phase 6: Unmapping memory and closing file descriptor...\n");
+    munmap(map_ptr, create_args.size);
     close(fd);
-    
-    printf("\n========================================================\n");
-    printf("[USERSPACE LOG] Test application finished cleanly. Exiting.\n");
+
+    printf("========================================================\n");
+    printf("[USERSPACE] Test application finished cleanly. Exiting.\n");
     printf("========================================================\n");
 
     return 0;

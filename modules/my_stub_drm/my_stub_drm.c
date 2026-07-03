@@ -5,6 +5,7 @@
 #include <drm/drm_file.h>
 #include <drm/drm_ioctl.h>
 #include <drm/drm_gem_shmem_helper.h>
+#include <drm/drm_vma_manager.h>
 #include "my_stub_drm.h"
 
 MODULE_LICENSE("GPL");
@@ -26,6 +27,44 @@ static void my_stub_gem_free_object(struct drm_gem_object *obj)
 
     /* Pass the correctly typed specialized shmem pointer */
     drm_gem_shmem_free(shmem);
+}
+
+static int my_stub_gem_map_ioctl(struct drm_device *dev, void *data, struct drm_file *file_priv)
+{
+    struct drm_my_stub_map_bo *args = data;
+    struct drm_gem_object *obj;
+    int ret;
+
+    pr_info("my_stub_drm: Preparing mmap offset for Handle ID: %u\n", args->handle);
+
+    /* 1. Look up the GEM object using the handle token provided by userspace */
+    obj = drm_gem_object_lookup(file_priv, args->handle);
+    if (!obj) {
+        pr_err("my_stub_drm: Failed to find GEM object for handle %u\n", args->handle);
+        return -ENOENT;
+    }
+
+    /* 2. Ask the DRM core to allocate a unique, fake 64-bit offset for this object.
+     * If an offset was already allocated previously, it safely reuses it.
+     */
+    ret = drm_gem_create_mmap_offset(obj);
+    if (ret) {
+        pr_err("my_stub_drm: Failed to allocate fake mmap offset\n");
+        drm_gem_object_put(obj);
+        return ret;
+    }
+
+    /* 3. Extract the fake offset from the object's internal map node structure
+     * and pass it back out to userspace via the argument pointer.
+     */
+    args->offset = drm_vma_node_offset_addr(&obj->vma_node);
+
+    pr_info("my_stub_drm: Generated fake mmap offset ticket: 0x%llx\n", args->offset);
+
+    /* 4. Release our lookup reference tracking count */
+    drm_gem_object_put(obj);
+
+    return 0;
 }
 
 /* Custom IOCTL Handler: Executes when userspace requests memory allocation */
@@ -85,6 +124,12 @@ static const struct drm_ioctl_desc my_stub_ioctls[] = {
         .flags = DRM_RENDER_ALLOW,
         .name = "MY_STUB_CREATE_BO"
     },
+    {
+        .cmd = DRM_IOCTL_MY_STUB_MAP_BO,
+        .func = my_stub_gem_map_ioctl,
+        .flags = DRM_RENDER_ALLOW,
+        .name = "MY_STUB_MAP_BO"
+    },
 };
 
 /* 1. File Operations configuration for the DRM Node */
@@ -97,6 +142,7 @@ static const struct file_operations stub_drm_fops = {
     .compat_ioctl   = drm_compat_ioctl,
 #endif
     .fop_flags      = FOP_UNSIGNED_OFFSET,
+    .mmap           = drm_gem_mmap,
 };
 
 /* 2. Main DRM Driver Identity Configuration */

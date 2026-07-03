@@ -18,11 +18,21 @@ struct drm_my_stub_create_bo {
     __u32 pad;    /* Explicit 64-bit alignment padding */
 };
 
+struct drm_my_stub_map_bo {
+    __u32 handle; /* Input: Handle ID received during creation */
+    __u32 pad;    /* Explicit 64-bit alignment padding */
+    __u64 offset; /* Output: The fake offset assigned by the DRM core */
+};
+
 /* Our private driver command offset relative to DRM_COMMAND_BASE */
 #define DRM_MY_STUB_CREATE_BO      0x00
+#define DRM_MY_STUB_MAP_BO         0x01 // New command index
 
 /* The unique macro that userspace invokes */
 #define DRM_IOCTL_MY_STUB_CREATE_BO \
     _IOWR('d', DRM_COMMAND_BASE + DRM_MY_STUB_CREATE_BO, struct drm_my_stub_create_bo)
+
+#define DRM_IOCTL_MY_STUB_MAP_BO \
+    _IOWR('d', DRM_COMMAND_BASE + DRM_MY_STUB_MAP_BO, struct drm_my_stub_map_bo)
 
 #endif /* _UAPI_MY_STUB_DRM_H_ */
